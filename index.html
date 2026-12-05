@@ -155,6 +155,9 @@ const YT = id => `https://www.youtube.com/shorts/${id}`;
 const YS = q => `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}`;
 const TS = q => `https://www.tiktok.com/search?q=${encodeURIComponent(q)}`;
 const TRENDS = [
+// ★ 규칙(2026-12-05): 피드(TRENDS)의 url은 반드시 실제 영상 하나여야 앱 안에서 바로 재생된다.
+//   OK: 'https://www.tiktok.com/@아이디/video/숫자', 'https://www.tiktok.com/player/v1/숫자', YT('11자리ID')
+//   안 됨: TS()/YS() 검색 링크, tiktok.com/music|discover|tag. 실제 영상을 못 찾으면 RESERVE로. push 전 TRENDS 전부 embedUrl()이 null이 아닌지 확인.
 // 수집: 2026-12-02 · Virlo 주간(11/26~12/2, 12/2 기준) + Tokchart 음원 12/1 + SocialPilot 12/1 + que.es 12/1 + Sosial 12/1 + Trendrole 12/2 + Tikaccss 11/30 + SocialBee 11/26
 {id:'genie4wishes',hue:[260,190],plat:'TikTok',title:"Genie You Have 4 Wishes Glow Up",en:'',titles:["Genie: you have 4 wishes 🧞 (I spent them all on him)", "Wish 1… wish 4 😳", "The genie gave us 4 wishes 🧞‍♂️", "My 4 wishes = us 🤍", "Wait for wish #4…", "지니가 소원 4개 준다길래 🧞", "#genie #4wishes #glowup #couple"],views:'153명',viewsNote:'최근 7일 올린 크리에이터 · 전주 대비 153배',
  url:'https://www.tiktok.com/@bababooy67rizz/video/7712618413859818766',tags:['유행 음원','전환 편집','급상승'],hot:true,
