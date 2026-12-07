@@ -345,13 +345,16 @@ def main() -> int:
                 outs, summary = edit(src, Path(tmp), v.name, variants, settings, ng=ng)
                 print(f"{v.name}: {summary}")
                 for dst, text in outs:
+                    if dst.name in done_names:
+                        print(f"  {dst.name}: 이미 있어서 안 올림")
+                        continue
                     if not dry:
                         drive.files().create(
                             body={"name": dst.name, "parents": [outbox],
                                   "description": f"자막: {text}"},
                             media_body=MediaFileUpload(str(dst), mimetype="video/mp4", resumable=True),
                             fields="id", supportsAllDrives=True,
-                        ).execute()
+                        ).execute(num_retries=5)
                     print(f"  → 편집 완료/{dst.name}  자막: {text}")
                 if not dry and move_after:
                     drive.files().update(fileId=v.id, addParents=used, removeParents=inbox,
