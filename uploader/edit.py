@@ -326,14 +326,23 @@ def main() -> int:
     settings = Settings(speed=Settings.speed if speed_up else 1.0)
     ng_list = [x.strip() for x in re.split(r"[,\s]+", env("EDIT_NG")) if x.strip()]
     print("멈춘 구간 2배속: " + ("켬" if speed_up else "끔") + (f", NG: {', '.join(ng_list)}" if ng_list else ""))
+    done_names = {f.name for f in list_queue(drive, outbox)}
     failures = 0
     for v in todo:
+        ng = captions.is_ng(v.name, ng_list)
+        base = Path(v.name).stem.split("__", 1)[0].strip()
+        last = f"{base}{'_NG' if ng and not captions.is_ng(base) else ''}_{max(1, variants)}.mp4"
+        if last in done_names and not dry:  # already edited (e.g. a run that timed out)
+            print(f"{v.name}: 이미 편집 완료에 있어서 건너뜀")
+            if move_after:
+                drive.files().update(fileId=v.id, addParents=used, removeParents=inbox,
+                                     supportsAllDrives=True).execute()
+            continue
         with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp) / f"in{Path(v.name).suffix.lower()}"
             try:
                 download(drive, v.id, src)
-                outs, summary = edit(src, Path(tmp), v.name, variants, settings,
-                                     ng=captions.is_ng(v.name, ng_list))
+                outs, summary = edit(src, Path(tmp), v.name, variants, settings, ng=ng)
                 print(f"{v.name}: {summary}")
                 for dst, text in outs:
                     if not dry:
