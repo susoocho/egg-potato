@@ -20,6 +20,7 @@ EDIT_SOURCE (optional "folder/name.mp4" to edit one specific file), DRY_RUN=1.
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -234,7 +235,7 @@ def render(src: Path, dst: Path, segs: list[tuple[float, float, float]], has_aud
 
 
 def edit(src: Path, out_dir: Path, name: str, variants: int = 1,
-         s: Settings | None = None) -> tuple[list[tuple[Path, str]], str]:
+         s: Settings | None = None, ng: bool = False) -> tuple[list[tuple[Path, str]], str]:
     """Edit one file into `variants` captioned versions.
 
     Returns [(output path, caption)] and a one-line Korean summary."""
@@ -245,13 +246,14 @@ def edit(src: Path, out_dir: Path, name: str, variants: int = 1,
     duration = info.duration
     m = frame_metrics(read_frames(src))
     start, end = find_trim(m, s)
-    still = find_still(m, start, end, s)
+    still = find_still(m, start, end, s) if s.speed != 1.0 else []
     segs = plan_segments(duration, start, end, still, s)
     base = Path(name).stem.split("__", 1)[0].strip()
     outs = []
-    for i, text in enumerate(captions.pick(name, max(1, variants)), start=1):
+    pool = captions.NG_POOL if ng else captions.POOL
+    for i, text in enumerate(captions.pick(name, max(1, variants), pool), start=1):
         png = captions.make_png(text, out_dir / f"cap{i}.png")
-        dst = out_dir / f"{base}_{i}.mp4"
+        dst = out_dir / f"{base}{'_NG' if ng and not captions.is_ng(base) else ''}_{i}.mp4"
         render(src, dst, segs, info.has_audio, info.fps, png)
         png.unlink(missing_ok=True)
         outs.append((dst, text))
@@ -264,7 +266,8 @@ def edit(src: Path, out_dir: Path, name: str, variants: int = 1,
         src_q += " (원본 해상도가 낮아서 늘렸어요)"
     return outs, (f"{src_q} → {out.width}x{out.height} {out.kbps}kbps, "
                   f"{duration:.1f}초 → {new_len:.1f}초 (앞 {cut_head:.1f}초, 뒤 {cut_tail:.1f}초 자름, "
-                  f"{fast:.1f}초 구간 {s.speed:g}배속)")
+                  + (f"{fast:.1f}초 구간 {s.speed:g}배속" if s.speed != 1.0 else "배속 없음")
+                  + (", NG 자막" if ng else "") + ")")
 
 
 # ---------------------------------------------------------------- Drive
@@ -281,6 +284,7 @@ def find_child(drive, parent: str, name: str, folder: bool) -> str | None:
 def main() -> int:
     from googleapiclient.http import MediaFileUpload
 
+    import captions
     from upload import (VIDEO_EXT, done_folder, download, env, google_services, list_queue,
                         load_config)
 
@@ -294,29 +298,42 @@ def main() -> int:
     outbox = done_folder(drive, root, "편집 완료")
     used = done_folder(drive, inbox, "처리함")
 
-    source = env("EDIT_SOURCE")
-    if source:  # "올린 영상/그네.mp4": edit one file and leave the original where it is
-        folder, _, name = source.rpartition("/")
-        parent = find_child(drive, root, folder, folder=True) if folder else root
-        fid = parent and find_child(drive, parent, name, folder=False)
-        if not fid:
+    source = env("EDIT_SOURCE").strip().strip("/")
+    if source:  # "올린 영상/그네.mp4" (one file) or "편집 전/처리함" (whole folder); originals stay put
+        parent, parts = root, source.split("/")
+        for part in parts[:-1]:
+            parent = parent and find_child(drive, parent, part, folder=True)
+        sub = parent and find_child(drive, parent, parts[-1], folder=True)
+        fid = parent and not sub and find_child(drive, parent, parts[-1], folder=False)
+        if sub:
+            todo = list_queue(drive, sub)
+        elif fid:
+            from upload import Video
+            todo = [Video(fid, parts[-1], "")]
+        else:
             print(f"드라이브에서 {source} 를 못 찾았어요.")
             return 1
-        from upload import Video
-        todo, move_after = [Video(fid, name, "")], False
+        move_after = False
     else:
         todo, move_after = list_queue(drive, inbox), True
     todo = [v for v in todo if Path(v.name).suffix.lower() in VIDEO_EXT]
     print(f"편집할 영상 {len(todo)}개{' (연습 모드: 결과를 드라이브에 올리지 않음)' if dry else ''}")
 
-    variants = int(load_config().get("edit", {}).get("variants", 5))
+    cfg = load_config().get("edit", {})
+    variants = int(cfg.get("variants", 5))
+    speed_env = env("EDIT_SPEED_UP").lower()
+    speed_up = speed_env in {"1", "true", "yes"} if speed_env else bool(cfg.get("speed_up", True))
+    settings = Settings(speed=Settings.speed if speed_up else 1.0)
+    ng_list = [x.strip() for x in re.split(r"[,\s]+", env("EDIT_NG")) if x.strip()]
+    print("멈춘 구간 2배속: " + ("켬" if speed_up else "끔") + (f", NG: {', '.join(ng_list)}" if ng_list else ""))
     failures = 0
     for v in todo:
         with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp) / f"in{Path(v.name).suffix.lower()}"
             try:
                 download(drive, v.id, src)
-                outs, summary = edit(src, Path(tmp), v.name, variants)
+                outs, summary = edit(src, Path(tmp), v.name, variants, settings,
+                                     ng=captions.is_ng(v.name, ng_list))
                 print(f"{v.name}: {summary}")
                 for dst, text in outs:
                     if not dry:

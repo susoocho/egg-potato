@@ -30,6 +30,7 @@
     "look_back": 500
   },
   "edit": {
-    "variants": 5
+    "variants": 5,
+    "speed_up": false
   }
 }

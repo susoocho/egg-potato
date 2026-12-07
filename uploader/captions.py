@@ -92,6 +92,35 @@ def from_name(name: str) -> list[str]:
     return [t.strip() for t in text.split("|") if t.strip()]
 
 
+# Lines for NG / blooper versions (a dance that went wrong is kept, not cut).
+NG_POOL = [
+    "Wait for it...",
+    "We practiced this 100 times...",
+    "It was going so well until...",
+    "Blooper of the day",
+    "How it started vs how it ended",
+    "He had ONE job...",
+    "She had ONE job...",
+    "The version we almost deleted",
+    "Take 37...",
+    "Not us messing up on camera...",
+    "Keep watching...",
+    "The ending though",
+    "Expectation vs reality",
+    "We tried our best",
+    "This was supposed to be the good take...",
+]
+
+
+def is_ng(name: str, ng_list: list[str] | None = None) -> bool:
+    """NG if the file name has "NG" in it, or matches one of `ng_list`
+    (full names or just numbers like "3314")."""
+    stem = Path(name).stem.split("__", 1)[0]
+    if re.search(r"(?<![A-Za-z])NG(?![A-Za-z])", stem, re.I):
+        return True
+    return any(x and x.lower() in stem.lower() for x in (ng_list or []))
+
+
 def pick(name: str, count: int, pool: list[str] = POOL) -> list[str]:
     """`count` captions for one original: from the file name, else from the pool.
 
