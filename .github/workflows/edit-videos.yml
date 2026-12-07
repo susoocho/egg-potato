@@ -6,9 +6,17 @@ on:
   workflow_dispatch:
     inputs:
       source:
-        description: "특정 파일만 편집 (예: 올린 영상/그네.mp4). 비우면 '편집 전' 폴더 전체"
+        description: "특정 파일/폴더만 편집 (예: 올린 영상/그네.mp4, 편집 전/처리함). 비우면 '편집 전' 폴더 전체"
         type: string
         default: ""
+      ng:
+        description: "NG(실수) 영상 번호/이름, 쉼표로 (예: 3314, 3320). 파일 이름에 NG가 있어도 NG로 처리"
+        type: string
+        default: ""
+      speed_up:
+        description: "멈춘 구간 2배속 (춤 영상이면 끄기)"
+        type: boolean
+        default: false
       dry_run:
         description: "연습 모드 (편집 결과를 드라이브에 올리지 않음)"
         type: boolean
@@ -21,7 +29,7 @@ concurrency:
 jobs:
   edit:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 300
     defaults:
       run:
         working-directory: uploader
@@ -30,7 +38,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg fonts-noto-cjk
       - run: pip install -r requirements.txt
       - name: 편집
         env:
@@ -39,5 +47,7 @@ jobs:
           YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
           DRIVE_FOLDER_ID: ${{ secrets.DRIVE_FOLDER_ID }}
           EDIT_SOURCE: ${{ inputs.source }}
+          EDIT_NG: ${{ inputs.ng }}
+          EDIT_SPEED_UP: ${{ inputs.speed_up && 'true' || '' }}
           DRY_RUN: ${{ inputs.dry_run || 'false' }}
         run: python edit.py

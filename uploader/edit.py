@@ -6,7 +6,9 @@ For each video in the Drive folder `편집 전` (inside the upload folder):
     (picking up / putting down the phone),
   * speed up long still stretches (2x by default),
   * make it a 1080x1920 vertical video,
-  * save it to `편집 완료` and move the original to `편집 전/처리함`.
+  * burn in a hook caption at the top (see captions.py), one different line per
+    variant, `edit.variants` versions in all (`그네_1.mp4` ... `그네_5.mp4`),
+  * save them to `편집 완료` and move the original to `편집 전/처리함`.
 
 The analysis is plain numpy on small grayscale frames, so it is cheap and the
 decisions are printed in the log.
@@ -18,6 +20,7 @@ EDIT_SOURCE (optional "folder/name.mp4" to edit one specific file), DRY_RUN=1.
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -152,12 +155,35 @@ def plan_segments(duration: float, start: int, end: int, still: list[tuple[int, 
 
 # ---------------------------------------------------------------- ffmpeg
 
-def probe(path: Path) -> tuple[float, bool]:
-    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration:stream=codec_type",
-                          "-of", "json", str(path)], capture_output=True, text=True, check=True).stdout
+@dataclass
+class Info:
+    duration: float
+    has_audio: bool
+    width: int
+    height: int
+    fps: float
+    kbps: int
+
+
+def probe(path: Path) -> Info:
+    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries",
+                          "format=duration,bit_rate:stream=codec_type,width,height,avg_frame_rate:"
+                          "stream_side_data=rotation", "-of", "json", str(path)],
+                         capture_output=True, text=True, check=True).stdout
     d = json.loads(out)
-    has_audio = any(st.get("codec_type") == "audio" for st in d.get("streams", []))
-    return float(d["format"]["duration"]), has_audio
+    streams = d.get("streams", [])
+    v = next((st for st in streams if st.get("codec_type") == "video"), {})
+    w, h = int(v.get("width", 0)), int(v.get("height", 0))
+    rot = next((abs(int(sd.get("rotation", 0))) for sd in v.get("side_data_list", []) or []
+                if "rotation" in sd), 0)
+    if rot in (90, 270):
+        w, h = h, w
+    num, _, den = (v.get("avg_frame_rate") or "30/1").partition("/")
+    fps = float(num) / float(den or 1) if float(den or 1) else 30.0
+    return Info(float(d["format"]["duration"]),
+                any(st.get("codec_type") == "audio" for st in streams),
+                w, h, round(min(max(fps, 24.0), 60.0), 3),
+                int(d["format"].get("bit_rate") or 0) // 1000)
 
 
 def read_frames(path: Path) -> np.ndarray:
@@ -177,8 +203,9 @@ def atempo(speed: float) -> str:
     return ",".join(parts)
 
 
-def render(src: Path, dst: Path, segs: list[tuple[float, float, float]], has_audio: bool) -> None:
-    fit = (f"scale={OUT_W}:{OUT_H}:force_original_aspect_ratio=increase,"
+def render(src: Path, dst: Path, segs: list[tuple[float, float, float]], has_audio: bool,
+           fps: float = 30.0, caption_png: Path | None = None) -> None:
+    fit = (f"scale={OUT_W}:{OUT_H}:force_original_aspect_ratio=increase:flags=lanczos,"
            f"crop={OUT_W}:{OUT_H},setsar=1")
     parts, labels = [], []
     for k, (a, b, sp) in enumerate(segs):
@@ -189,30 +216,58 @@ def render(src: Path, dst: Path, segs: list[tuple[float, float, float]], has_aud
         else:
             labels.append(f"[v{k}]")
     parts.append(f"{''.join(labels)}concat=n={len(segs)}:v=1:a={1 if has_audio else 0}"
-                 + ("[v][a]" if has_audio else "[v]"))
-    cmd = ["ffmpeg", "-v", "error", "-y", "-i", str(src), "-filter_complex", ";".join(parts),
+                 + ("[vc][a]" if has_audio else "[vc]"))
+    inputs = ["-i", str(src)]
+    if caption_png:
+        inputs += ["-i", str(caption_png)]
+        parts.append("[vc][1:v]overlay=0:0:eof_action=repeat:format=auto[v]")
+    else:
+        parts.append("[vc]null[v]")
+    cmd = ["ffmpeg", "-v", "error", "-y", *inputs, "-filter_complex", ";".join(parts),
            "-map", "[v]"]
     if has_audio:
         cmd += ["-map", "[a]", "-c:a", "aac", "-b:a", "160k"]
-    cmd += ["-r", "30", "-c:v", "libx264", "-preset", "medium", "-crf", "19",
-            "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(dst)]
+    # High quality on purpose: YouTube re-encodes everything, so give it a clean copy.
+    cmd += ["-fps_mode", "cfr", "-r", f"{fps:g}", "-c:v", "libx264", "-preset", "slow",
+            "-crf", "16", "-profile:v", "high", "-pix_fmt", "yuv420p",
+            "-movflags", "+faststart", str(dst)]
     subprocess.run(cmd, check=True)
 
 
-def edit(src: Path, dst: Path, s: Settings | None = None) -> str:
-    """Edit one file. Returns a one-line Korean summary of what was done."""
+def edit(src: Path, out_dir: Path, name: str, variants: int = 1,
+         s: Settings | None = None, ng: bool = False) -> tuple[list[tuple[Path, str]], str]:
+    """Edit one file into `variants` captioned versions.
+
+    Returns [(output path, caption)] and a one-line Korean summary."""
+    import captions
+
     s = s or Settings()
-    duration, has_audio = probe(src)
+    info = probe(src)
+    duration = info.duration
     m = frame_metrics(read_frames(src))
     start, end = find_trim(m, s)
-    still = find_still(m, start, end, s)
+    still = find_still(m, start, end, s) if s.speed != 1.0 else []
     segs = plan_segments(duration, start, end, still, s)
-    render(src, dst, segs, has_audio)
+    base = Path(name).stem.split("__", 1)[0].strip()
+    outs = []
+    pool = captions.NG_POOL if ng else captions.POOL
+    for i, text in enumerate(captions.pick(name, max(1, variants), pool), start=1):
+        png = captions.make_png(text, out_dir / f"cap{i}.png")
+        dst = out_dir / f"{base}{'_NG' if ng and not captions.is_ng(base) else ''}_{i}.mp4"
+        render(src, dst, segs, info.has_audio, info.fps, png)
+        png.unlink(missing_ok=True)
+        outs.append((dst, text))
     new_len = sum((b - a) / sp for a, b, sp in segs)
     cut_head, cut_tail = start / FPS, max(0.0, duration - (end + 1) / FPS)
     fast = sum(b - a for a, b, sp in segs if sp != 1.0)
-    return (f"{duration:.1f}초 → {new_len:.1f}초 (앞 {cut_head:.1f}초, 뒤 {cut_tail:.1f}초 자름, "
-            f"{fast:.1f}초 구간 {s.speed:g}배속)")
+    out = probe(outs[0][0])
+    src_q = f"원본 {info.width}x{info.height} {info.fps:g}fps {info.kbps}kbps"
+    if min(info.width, info.height * 9 // 16) < OUT_W:
+        src_q += " (원본 해상도가 낮아서 늘렸어요)"
+    return outs, (f"{src_q} → {out.width}x{out.height} {out.kbps}kbps, "
+                  f"{duration:.1f}초 → {new_len:.1f}초 (앞 {cut_head:.1f}초, 뒤 {cut_tail:.1f}초 자름, "
+                  + (f"{fast:.1f}초 구간 {s.speed:g}배속" if s.speed != 1.0 else "배속 없음")
+                  + (", NG 자막" if ng else "") + ")")
 
 
 # ---------------------------------------------------------------- Drive
@@ -229,7 +284,9 @@ def find_child(drive, parent: str, name: str, folder: bool) -> str | None:
 def main() -> int:
     from googleapiclient.http import MediaFileUpload
 
-    from upload import VIDEO_EXT, done_folder, download, env, google_services, list_queue
+    import captions
+    from upload import (VIDEO_EXT, done_folder, download, env, google_services, list_queue,
+                        load_config)
 
     dry = env("DRY_RUN").lower() in {"1", "true", "yes"}
     root = env("DRIVE_FOLDER_ID")
@@ -241,46 +298,70 @@ def main() -> int:
     outbox = done_folder(drive, root, "편집 완료")
     used = done_folder(drive, inbox, "처리함")
 
-    source = env("EDIT_SOURCE")
-    if source:  # "올린 영상/그네.mp4": edit one file and leave the original where it is
-        folder, _, name = source.rpartition("/")
-        parent = find_child(drive, root, folder, folder=True) if folder else root
-        fid = parent and find_child(drive, parent, name, folder=False)
-        if not fid:
+    source = env("EDIT_SOURCE").strip().strip("/")
+    if source:  # "올린 영상/그네.mp4" (one file) or "편집 전/처리함" (whole folder); originals stay put
+        parent, parts = root, source.split("/")
+        for part in parts[:-1]:
+            parent = parent and find_child(drive, parent, part, folder=True)
+        sub = parent and find_child(drive, parent, parts[-1], folder=True)
+        fid = parent and not sub and find_child(drive, parent, parts[-1], folder=False)
+        if sub:
+            todo = list_queue(drive, sub)
+        elif fid:
+            from upload import Video
+            todo = [Video(fid, parts[-1], "")]
+        else:
             print(f"드라이브에서 {source} 를 못 찾았어요.")
             return 1
-        from upload import Video
-        todo, move_after = [Video(fid, name, "")], False
+        move_after = False
     else:
         todo, move_after = list_queue(drive, inbox), True
     todo = [v for v in todo if Path(v.name).suffix.lower() in VIDEO_EXT]
     print(f"편집할 영상 {len(todo)}개{' (연습 모드: 결과를 드라이브에 올리지 않음)' if dry else ''}")
 
+    cfg = load_config().get("edit", {})
+    variants = int(cfg.get("variants", 5))
+    speed_env = env("EDIT_SPEED_UP").lower()
+    speed_up = speed_env in {"1", "true", "yes"} if speed_env else bool(cfg.get("speed_up", True))
+    settings = Settings(speed=Settings.speed if speed_up else 1.0)
+    ng_list = [x.strip() for x in re.split(r"[,\s]+", env("EDIT_NG")) if x.strip()]
+    print("멈춘 구간 2배속: " + ("켬" if speed_up else "끔") + (f", NG: {', '.join(ng_list)}" if ng_list else ""))
+    done_names = {f.name for f in list_queue(drive, outbox)}
     failures = 0
-    with tempfile.TemporaryDirectory() as tmp:
-        for v in todo:
+    for v in todo:
+        ng = captions.is_ng(v.name, ng_list)
+        base = Path(v.name).stem.split("__", 1)[0].strip()
+        last = f"{base}{'_NG' if ng and not captions.is_ng(base) else ''}_{max(1, variants)}.mp4"
+        if last in done_names and not dry:  # already edited (e.g. a run that timed out)
+            print(f"{v.name}: 이미 편집 완료에 있어서 건너뜀")
+            if move_after:
+                drive.files().update(fileId=v.id, addParents=used, removeParents=inbox,
+                                     supportsAllDrives=True).execute()
+            continue
+        with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp) / f"in{Path(v.name).suffix.lower()}"
-            out_name = f"{Path(v.name).stem}_편집.mp4"
-            dst = Path(tmp) / "out.mp4"
             try:
                 download(drive, v.id, src)
-                print(f"{v.name}: {edit(src, dst)}")
-                if not dry:
-                    drive.files().create(
-                        body={"name": out_name, "parents": [outbox]},
-                        media_body=MediaFileUpload(str(dst), mimetype="video/mp4", resumable=True),
-                        fields="id", supportsAllDrives=True,
-                    ).execute()
-                    if move_after:
-                        drive.files().update(fileId=v.id, addParents=used, removeParents=inbox,
-                                             supportsAllDrives=True).execute()
-                    print(f"  → 편집 완료/{out_name}")
+                outs, summary = edit(src, Path(tmp), v.name, variants, settings, ng=ng)
+                print(f"{v.name}: {summary}")
+                for dst, text in outs:
+                    if dst.name in done_names:
+                        print(f"  {dst.name}: 이미 있어서 안 올림")
+                        continue
+                    if not dry:
+                        drive.files().create(
+                            body={"name": dst.name, "parents": [outbox],
+                                  "description": f"자막: {text}"},
+                            media_body=MediaFileUpload(str(dst), mimetype="video/mp4", resumable=True),
+                            fields="id", supportsAllDrives=True,
+                        ).execute(num_retries=5)
+                    print(f"  → 편집 완료/{dst.name}  자막: {text}")
+                if not dry and move_after:
+                    drive.files().update(fileId=v.id, addParents=used, removeParents=inbox,
+                                         supportsAllDrives=True).execute()
             except Exception as e:
                 failures += 1
                 print(f"실패: {v.name}: {e}", file=sys.stderr)
-            finally:
-                src.unlink(missing_ok=True)
-                dst.unlink(missing_ok=True)
     return 1 if failures else 0
 
 
