@@ -297,6 +297,11 @@ def main() -> int:
     inbox = done_folder(drive, root, "편집 전")
     outbox = done_folder(drive, root, "편집 완료")
     used = done_folder(drive, inbox, "처리함")
+    if env("EDIT_NEW_CAPTIONS").lower() in {"1", "true", "yes"}:
+        # Re-make old clips with the current caption pool without clashing with
+        # the versions already in 편집 완료: results go to 편집 완료/새 자막.
+        outbox = done_folder(drive, outbox, "새 자막")
+        print("새 자막으로 다시 만들기: 결과는 편집 완료/새 자막 폴더에")
 
     source = env("EDIT_SOURCE").strip().strip("/")
     if source:  # "올린 영상/그네.mp4" (one file) or "편집 전/처리함" (whole folder); originals stay put
