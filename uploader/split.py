@@ -137,6 +137,8 @@ def main() -> int:
                 dur = probe_duration(src)
                 sheets = contact_sheets(src, stem)
                 rows = per_second(src)
+                subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(src), "-vn", "-ac", "1", "-ar", "16000",
+                                "-c:a", "libopus", "-b:a", "24k", str(OUT / f"{stem}_audio.ogg")], check=False)
                 (OUT / f"{stem}_seconds.tsv").write_text(
                     "sec\tmotion\tsound_db\n" + "".join(f"{s}\t{m:.2f}\t{d:.1f}\n" for s, m, d in rows))
                 print(f"{v.name}: {dur:.1f}초, 시트 {len(sheets)}장")
