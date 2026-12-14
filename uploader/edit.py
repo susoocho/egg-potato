@@ -163,11 +163,12 @@ class Info:
     height: int
     fps: float
     kbps: int
+    hdr: bool = False
 
 
 def probe(path: Path) -> Info:
     out = subprocess.run(["ffprobe", "-v", "error", "-show_entries",
-                          "format=duration,bit_rate:stream=codec_type,width,height,avg_frame_rate:"
+                          "format=duration,bit_rate:stream=codec_type,width,height,avg_frame_rate,color_transfer:"
                           "stream_side_data=rotation", "-of", "json", str(path)],
                          capture_output=True, text=True, check=True).stdout
     d = json.loads(out)
@@ -183,7 +184,18 @@ def probe(path: Path) -> Info:
     return Info(float(d["format"]["duration"]),
                 any(st.get("codec_type") == "audio" for st in streams),
                 w, h, round(min(max(fps, 24.0), 60.0), 3),
-                int(d["format"].get("bit_rate") or 0) // 1000)
+                int(d["format"].get("bit_rate") or 0) // 1000,
+                v.get("color_transfer") in HDR_TRANSFERS)
+
+
+# iPhones record HDR (HLG, 10-bit) by default. Squeezing that into 8-bit H.264
+# without converting kept the HDR tags on an 8-bit file, which the iPhone
+# YouTube app refuses to use for a Short. So HDR is tone-mapped to plain SDR.
+HDR_TRANSFERS = {"arib-std-b67", "smpte2084"}
+TO_SDR = ("zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,"
+          "tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p,")
+SDR_TAGS = ["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
+            "-color_range", "tv"]
 
 
 def read_frames(path: Path) -> np.ndarray:
@@ -204,8 +216,8 @@ def atempo(speed: float) -> str:
 
 
 def render(src: Path, dst: Path, segs: list[tuple[float, float, float]], has_audio: bool,
-           fps: float = 30.0, caption_png: Path | None = None) -> None:
-    fit = (f"scale={OUT_W}:{OUT_H}:force_original_aspect_ratio=increase:flags=lanczos,"
+           fps: float = 30.0, caption_png: Path | None = None, hdr: bool = False) -> None:
+    fit = ((TO_SDR if hdr else "") + f"scale={OUT_W}:{OUT_H}:force_original_aspect_ratio=increase:flags=lanczos,"
            f"crop={OUT_W}:{OUT_H},setsar=1")
     parts, labels = [], []
     for k, (a, b, sp) in enumerate(segs):
@@ -229,7 +241,7 @@ def render(src: Path, dst: Path, segs: list[tuple[float, float, float]], has_aud
         cmd += ["-map", "[a]", "-c:a", "aac", "-b:a", "160k"]
     # High quality on purpose: YouTube re-encodes everything, so give it a clean copy.
     cmd += ["-fps_mode", "cfr", "-r", f"{fps:g}", "-c:v", "libx264", "-preset", "slow",
-            "-crf", "16", "-profile:v", "high", "-pix_fmt", "yuv420p",
+            "-crf", "16", "-profile:v", "high", "-pix_fmt", "yuv420p", *SDR_TAGS,
             "-movflags", "+faststart", str(dst)]
     subprocess.run(cmd, check=True)
 
@@ -254,7 +266,7 @@ def edit(src: Path, out_dir: Path, name: str, variants: int = 1,
     for i, text in enumerate(captions.pick(name, max(1, variants), pool), start=1):
         png = captions.make_png(text, out_dir / f"cap{i}.png")
         dst = out_dir / f"{base}{'_NG' if ng and not captions.is_ng(base) else ''}_{i}.mp4"
-        render(src, dst, segs, info.has_audio, info.fps, png)
+        render(src, dst, segs, info.has_audio, info.fps, png, info.hdr)
         png.unlink(missing_ok=True)
         outs.append((dst, text))
     new_len = sum((b - a) / sp for a, b, sp in segs)
@@ -264,10 +276,13 @@ def edit(src: Path, out_dir: Path, name: str, variants: int = 1,
     src_q = f"원본 {info.width}x{info.height} {info.fps:g}fps {info.kbps}kbps"
     if min(info.width, info.height * 9 // 16) < OUT_W:
         src_q += " (원본 해상도가 낮아서 늘렸어요)"
+    if info.hdr:
+        src_q += " HDR→일반 색으로 변환"
     return outs, (f"{src_q} → {out.width}x{out.height} {out.kbps}kbps, "
                   f"{duration:.1f}초 → {new_len:.1f}초 (앞 {cut_head:.1f}초, 뒤 {cut_tail:.1f}초 자름, "
                   + (f"{fast:.1f}초 구간 {s.speed:g}배속" if s.speed != 1.0 else "배속 없음")
-                  + (", NG 자막" if ng else "") + ")")
+                  + (", NG 자막" if ng else "") + ")"
+                  + (" ⚠ 1분 넘음: 앱에서 음원 붙이면 쇼츠가 막힐 수 있어요" if new_len > 60 else ""))
 
 
 # ---------------------------------------------------------------- Drive
