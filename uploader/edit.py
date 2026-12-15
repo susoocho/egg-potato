@@ -6,15 +6,18 @@ For each video in the Drive folder `편집 전` (inside the upload folder):
     (picking up / putting down the phone),
   * speed up long still stretches (2x by default),
   * make it a 1080x1920 vertical video,
-  * burn in a hook caption at the top (see captions.py), one different line per
-    variant, `edit.variants` versions in all (`그네_1.mp4` ... `그네_5.mp4`),
+  * captions (see captions.py): by default one clean version with no caption
+    (`그네_clean.mp4`); the couple picks caption lines and Claude passes them in
+    EDIT_CAPTIONS ("3318: line A | line B"), one version per line (`IMG_3318_c1.mp4`);
+    config edit.auto_captions=true brings back blind picks from the pool,
   * save them to `편집 완료` and move the original to `편집 전/처리함`.
 
 The analysis is plain numpy on small grayscale frames, so it is cheap and the
 decisions are printed in the log.
 
 Environment: YT_CLIENT_ID, YT_CLIENT_SECRET, YT_REFRESH_TOKEN, DRIVE_FOLDER_ID,
-EDIT_SOURCE (optional "folder/name.mp4" to edit one specific file), DRY_RUN=1.
+EDIT_SOURCE (optional "folder/name.mp4" to edit one specific file), EDIT_CAPTIONS,
+EDIT_NG, EDIT_SPEED_UP, DRY_RUN=1.
 """
 
 from __future__ import annotations
@@ -246,9 +249,10 @@ def render(src: Path, dst: Path, segs: list[tuple[float, float, float]], has_aud
     subprocess.run(cmd, check=True)
 
 
-def edit(src: Path, out_dir: Path, name: str, variants: int = 1,
+def edit(src: Path, out_dir: Path, name: str, versions: list[tuple[str, str]],
          s: Settings | None = None, ng: bool = False) -> tuple[list[tuple[Path, str]], str]:
-    """Edit one file into `variants` captioned versions.
+    """Edit one file once, then render one output per (file name, caption) in
+    `versions`; an empty caption means no caption.
 
     Returns [(output path, caption)] and a one-line Korean summary."""
     import captions
@@ -260,14 +264,13 @@ def edit(src: Path, out_dir: Path, name: str, variants: int = 1,
     start, end = find_trim(m, s)
     still = find_still(m, start, end, s) if s.speed != 1.0 else []
     segs = plan_segments(duration, start, end, still, s)
-    base = Path(name).stem.split("__", 1)[0].strip()
     outs = []
-    pool = captions.NG_POOL if ng else captions.POOL
-    for i, text in enumerate(captions.pick(name, max(1, variants), pool), start=1):
-        png = captions.make_png(text, out_dir / f"cap{i}.png")
-        dst = out_dir / f"{base}{'_NG' if ng and not captions.is_ng(base) else ''}_{i}.mp4"
+    for i, (out_name, text) in enumerate(versions, start=1):
+        png = captions.make_png(text, out_dir / f"cap{i}.png") if text else None
+        dst = out_dir / out_name
         render(src, dst, segs, info.has_audio, info.fps, png, info.hdr)
-        png.unlink(missing_ok=True)
+        if png:
+            png.unlink(missing_ok=True)
         outs.append((dst, text))
     new_len = sum((b - a) / sp for a, b, sp in segs)
     cut_head, cut_tail = start / FPS, max(0.0, duration - (end + 1) / FPS)
@@ -312,11 +315,9 @@ def main() -> int:
     inbox = done_folder(drive, root, "편집 전")
     outbox = done_folder(drive, root, "편집 완료")
     used = done_folder(drive, inbox, "처리함")
-    if env("EDIT_NEW_CAPTIONS").lower() in {"1", "true", "yes"}:
-        # Re-make old clips with the current caption pool without clashing with
-        # the versions already in 편집 완료: results go to 편집 완료/새 자막.
-        outbox = done_folder(drive, outbox, "새 자막")
-        print("새 자막으로 다시 만들기: 결과는 편집 완료/새 자막 폴더에")
+    requests = captions.parse_requests(env("EDIT_CAPTIONS"))
+    if requests:
+        print("고른 자막: " + "; ".join(f"{k} → {' | '.join(v)}" for k, v in requests.items()))
 
     source = env("EDIT_SOURCE").strip().strip("/")
     if source:  # "올린 영상/그네.mp4" (one file) or "편집 전/처리함" (whole folder); originals stay put
@@ -334,13 +335,20 @@ def main() -> int:
             print(f"드라이브에서 {source} 를 못 찾았어요.")
             return 1
         move_after = False
+    elif requests:  # chosen captions, no folder given: look for those clips in 편집 전 and 처리함
+        todo = [v for v in list_queue(drive, inbox) + list_queue(drive, used)
+                if captions.match_request(v.name, requests)]
+        move_after = False
     else:
         todo, move_after = list_queue(drive, inbox), True
+    if requests:
+        todo = [v for v in todo if captions.match_request(v.name, requests)]
     todo = [v for v in todo if Path(v.name).suffix.lower() in VIDEO_EXT]
     print(f"편집할 영상 {len(todo)}개{' (연습 모드: 결과를 드라이브에 올리지 않음)' if dry else ''}")
 
     cfg = load_config().get("edit", {})
     variants = int(cfg.get("variants", 5))
+    auto = bool(cfg.get("auto_captions", False))
     speed_env = env("EDIT_SPEED_UP").lower()
     speed_up = speed_env in {"1", "true", "yes"} if speed_env else bool(cfg.get("speed_up", True))
     settings = Settings(speed=Settings.speed if speed_up else 1.0)
@@ -350,19 +358,19 @@ def main() -> int:
     failures = 0
     for v in todo:
         ng = captions.is_ng(v.name, ng_list)
-        base = Path(v.name).stem.split("__", 1)[0].strip()
-        last = f"{base}{'_NG' if ng and not captions.is_ng(base) else ''}_{max(1, variants)}.mp4"
-        if last in done_names and not dry:  # already edited (e.g. a run that timed out)
+        versions = captions.plan_versions(v.name, done_names, requests, auto, variants, ng)
+        if not versions and not dry:  # already edited (e.g. a run that timed out)
             print(f"{v.name}: 이미 편집 완료에 있어서 건너뜀")
             if move_after:
                 drive.files().update(fileId=v.id, addParents=used, removeParents=inbox,
                                      supportsAllDrives=True).execute()
             continue
+        versions = versions or captions.plan_versions(v.name, set(), requests, auto, variants, ng)
         with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp) / f"in{Path(v.name).suffix.lower()}"
             try:
                 download(drive, v.id, src)
-                outs, summary = edit(src, Path(tmp), v.name, variants, settings, ng=ng)
+                outs, summary = edit(src, Path(tmp), v.name, versions, settings, ng=ng)
                 print(f"{v.name}: {summary}")
                 for dst, text in outs:
                     if dst.name in done_names:
@@ -371,11 +379,11 @@ def main() -> int:
                     if not dry:
                         drive.files().create(
                             body={"name": dst.name, "parents": [outbox],
-                                  "description": f"자막: {text}"},
+                                  "description": f"자막: {text or '없음'}"},
                             media_body=MediaFileUpload(str(dst), mimetype="video/mp4", resumable=True),
                             fields="id", supportsAllDrives=True,
                         ).execute(num_retries=5)
-                    print(f"  → 편집 완료/{dst.name}  자막: {text}")
+                    print(f"  → 편집 완료/{dst.name}  자막: {text or '없음'}")
                 if not dry and move_after:
                     drive.files().update(fileId=v.id, addParents=used, removeParents=inbox,
                                          supportsAllDrives=True).execute()

@@ -7,9 +7,11 @@ the Shorts safe zone (below the top bar, away from the right-hand buttons).
 The couple's nicknames: he is Potato 🥔, she is Egg 🥚. Pool lines lean on them.
 Emoji are drawn in colour (Noto Color Emoji) next to the outlined text.
 
-Caption text: whatever follows "__" in the file name (`그네__POV: he did it again.mp4`,
-or several separated by " | " for the variants), otherwise lines picked from
-POOL so each variant of one original gets a different line.
+Who picks the text (2026-12): the couple. Blind pool picks felt subtly off, so by
+default the robot makes one caption-free version; captions the couple chose come
+in through EDIT_CAPTIONS ("3318: line A | line B", see parse_requests) or after
+"__" in the file name, one version per line. POOL / NG_POOL are suggestions to
+offer them, and only used blind when config edit.auto_captions is true.
 
 Pool rule: the robot can't see what happens in a clip, so every line must fit
 any couple dance / trend clip. No lines that claim a specific event ("watch his
@@ -158,6 +160,63 @@ def is_ng(name: str, ng_list: list[str] | None = None) -> bool:
     if re.search(r"(?<![A-Za-z])NG(?![A-Za-z])", stem, re.I):
         return True
     return any(x and x.lower() in stem.lower() for x in (ng_list or []))
+
+
+def parse_requests(text: str) -> dict[str, list[str]]:
+    """Captions the couple picked, as Claude passes them to the robot:
+    "3318: line A | line B; 3320: line C" (or one clip per line).
+    Returns {"3318": ["line A", "line B"], "3320": ["line C"]}."""
+    out: dict[str, list[str]] = {}
+    for entry in re.split(r"[;\n]+", text or ""):
+        if ":" not in entry:
+            continue
+        key, lines = entry.split(":", 1)
+        key = key.strip()
+        caps = [t.strip() for t in lines.split("|") if t.strip()]
+        if key and caps:
+            out.setdefault(key, []).extend(caps)
+    return out
+
+
+def match_request(name: str, requests: dict[str, list[str]]) -> list[str]:
+    """Picked captions for this file: a key matches the file name, and a number
+    key ("3318") only matches as a whole number (not IMG_33180)."""
+    stem = Path(name).stem.split("__", 1)[0].lower()
+    for key, caps in requests.items():
+        k = re.escape(key.lower())
+        if re.search(rf"(?<![0-9]){k}(?![0-9])" if key.isdigit() else k, stem):
+            return caps
+    return []
+
+
+def plan_versions(name: str, done: set[str], requests: dict[str, list[str]] | None = None,
+                  auto: bool = False, variants: int = 5, ng: bool = False) -> list[tuple[str, str]]:
+    """[(output file name, caption)] to make for one original; "" = no caption.
+
+    * captions picked by the couple (request or "name__text" file name):
+      one version per line, IMG_3318_c1.mp4, c2 ... never overwriting an older one
+    * else auto=True: `variants` blind picks from the pool (old behaviour)
+    * else one clean version, IMG_3318_clean.mp4
+
+    Returns [] when there is nothing new to make (clean/auto versions already done)."""
+    base = Path(name).stem.split("__", 1)[0].strip()
+    chosen = match_request(name, requests or {}) or from_name(name)
+    if chosen:
+        out, n = [], 1
+        for text in chosen:
+            while f"{base}_c{n}.mp4" in done:
+                n += 1
+            out.append((f"{base}_c{n}.mp4", text))
+            n += 1
+        return out
+    if auto:
+        tag = "_NG" if ng and not is_ng(base) else ""
+        names = [f"{base}{tag}_{i}.mp4" for i in range(1, max(1, variants) + 1)]
+        if names[-1] in done:
+            return []
+        return list(zip(names, pick(name, len(names), NG_POOL if ng else POOL)))
+    clean = f"{base}_clean.mp4"
+    return [] if clean in done else [(clean, "")]
 
 
 def pick(name: str, count: int, pool: list[str] = POOL) -> list[str]:
