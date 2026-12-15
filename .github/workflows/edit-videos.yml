@@ -9,6 +9,19 @@ on:
         description: "특정 파일/폴더만 편집 (예: 올린 영상/그네.mp4, 편집 전/처리함). 비우면 '편집 전' 폴더 전체"
         type: string
         default: ""
+      mode:
+        description: "edit(편집) / inspect(영상 살펴보기, 드라이브 안 바꿈) / split(여러 개 찍힌 영상 나누기)"
+        type: choice
+        options: [edit, inspect, split]
+        default: edit
+      split:
+        description: "split 모드: 파일=구간들; 예 IMG_1.MOV=0-12.5,14-31; IMG_2.MOV=3-"
+        type: string
+        default: ""
+      key:
+        description: "inspect 모드: 결과를 암호화할 공개키 (Claude가 넣음)"
+        type: string
+        default: ""
       ng:
         description: "NG(실수) 영상 번호/이름, 쉼표로 (예: 3314, 3320). 파일 이름에 NG가 있어도 NG로 처리"
         type: string
@@ -55,4 +68,20 @@ jobs:
           EDIT_NEW_CAPTIONS: ${{ inputs.new_captions && 'true' || '' }}
           EDIT_SPEED_UP: ${{ inputs.speed_up && 'true' || '' }}
           DRY_RUN: ${{ inputs.dry_run || 'false' }}
-        run: python edit.py
+          SPLIT_MODE: ${{ inputs.mode }}
+          SPLIT: ${{ inputs.split }}
+        run: |
+          if [ "${SPLIT_MODE:-edit}" = "edit" ]; then python edit.py; else python split.py; fi
+      # The repo is public, so frames are never uploaded as artifacts: they are
+      # printed only encrypted to the RSA public key passed in `key`.
+      - if: ${{ inputs.mode == 'inspect' && inputs.key != '' }}
+        env:
+          KEY_B64: ${{ inputs.key }}
+        run: |
+          echo "$KEY_B64" | base64 -d > /tmp/pub.pem
+          tar czf /tmp/i.tgz inspect
+          openssl rand -hex 32 > /tmp/k
+          openssl enc -aes-256-cbc -pbkdf2 -salt -in /tmp/i.tgz -out /tmp/i.enc -pass file:/tmp/k
+          echo "KEY_BEGIN"; openssl pkeyutl -encrypt -pubin -inkey /tmp/pub.pem -in /tmp/k | base64 -w0; echo; echo "KEY_END"
+          echo "DATA_BEGIN"; base64 -w 4000 /tmp/i.enc; echo "DATA_END"
+          rm -rf inspect /tmp/k /tmp/i.tgz
