@@ -219,7 +219,7 @@ def download(drive, file_id: str, dest: Path) -> None:
         dl = MediaIoBaseDownload(fh, req, chunksize=16 * 1024 * 1024)
         done = False
         while not done:
-            _, done = dl.next_chunk()
+            _, done = dl.next_chunk(num_retries=5)
 
 
 def upload(youtube, path: Path, title: str, cfg: dict, publish_at: datetime) -> str:
