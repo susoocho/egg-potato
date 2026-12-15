@@ -48,3 +48,22 @@ def test_emoji_drawn_in_colour(tmp_path):
     img = Image.open(captions.make_png("Egg 🥚", tmp_path / "c.png")).convert("RGBA")
     coloured = sum(1 for r, g, b, a in img.getdata() if a > 200 and abs(r - b) > 60)
     assert coloured > 200  # the egg is orange, the text is white/black
+
+
+def test_parse_and_match_requests():
+    from captions import match_request, parse_requests
+    r = parse_requests("3318: Egg carried this one 🥚 | Tag your potato 🥔; 3320: Potato had ONE job\nbad line")
+    assert r == {"3318": ["Egg carried this one 🥚", "Tag your potato 🥔"], "3320": ["Potato had ONE job"]}
+    assert match_request("IMG_3318.MOV", r) == r["3318"]
+    assert match_request("IMG_33180.MOV", r) == [] and match_request("IMG_3319.MOV", r) == []
+
+
+def test_plan_versions():
+    from captions import parse_requests, plan_versions
+    assert plan_versions("IMG_1.MOV", set()) == [("IMG_1_clean.mp4", "")]
+    assert plan_versions("IMG_1.MOV", {"IMG_1_clean.mp4"}) == []
+    r = parse_requests("1: a | b")
+    assert plan_versions("IMG_1.MOV", {"IMG_1_c1.mp4"}, r) == [("IMG_1_c2.mp4", "a"), ("IMG_1_c3.mp4", "b")]
+    assert plan_versions("IMG_1__hi.MOV", set()) == [("IMG_1_c1.mp4", "hi")]
+    auto = plan_versions("IMG_1.MOV", set(), auto=True)
+    assert [n for n, _ in auto] == [f"IMG_1_{i}.mp4" for i in range(1, 6)] and all(t for _, t in auto)

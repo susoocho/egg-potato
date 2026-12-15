@@ -31,6 +31,7 @@
   },
   "edit": {
     "variants": 5,
-    "speed_up": false
+    "speed_up": false,
+    "auto_captions": false
   }
 }
