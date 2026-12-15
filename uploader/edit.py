@@ -287,6 +287,9 @@ def edit(src: Path, out_dir: Path, name: str, variants: int = 1,
 
 # ---------------------------------------------------------------- Drive
 
+CLEAR_BEFORE = "2026-12-14T22:30:00Z"  # when the HDR fix went in
+
+
 def find_child(drive, parent: str, name: str, folder: bool) -> str | None:
     safe = name.replace("'", "\\'")
     q = f"'{parent}' in parents and trashed = false and name = '{safe}'"
@@ -317,6 +320,19 @@ def main() -> int:
         # the versions already in 편집 완료: results go to 편집 완료/새 자막.
         outbox = done_folder(drive, outbox, "새 자막")
         print("새 자막으로 다시 만들기: 결과는 편집 완료/새 자막 폴더에")
+
+    if env("EDIT_CLEAR_OLD").lower() in {"1", "true", "yes"}:
+        # One-off cleanup: edits made before the HDR fix (12/14) stick at
+        # "처리" in the YouTube app. Trash them (recoverable from Drive's bin for
+        # 30 days) plus the test copies in 새 자막, so the remake can take their place.
+        test_dir = find_child(drive, outbox, "새 자막", folder=True)
+        old = [v for v in list_queue(drive, outbox) if v.created < CLEAR_BEFORE]
+        old += list_queue(drive, test_dir) if test_dir else []
+        print(f"예전 편집본 {len(old)}개 휴지통으로{' (연습 모드라 실제로는 안 지움)' if dry else ''}")
+        for v in old:
+            if not dry:
+                drive.files().update(fileId=v.id, body={"trashed": True},
+                                     supportsAllDrives=True).execute(num_retries=5)
 
     source = env("EDIT_SOURCE").strip().strip("/")
     if source:  # "올린 영상/그네.mp4" (one file) or "편집 전/처리함" (whole folder); originals stay put

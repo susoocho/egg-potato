@@ -21,6 +21,10 @@ on:
         description: "새 자막으로 다시 만들기 (이미 편집한 영상도 다시, 결과는 '편집 완료/새 자막' 폴더)"
         type: boolean
         default: false
+      clear_old:
+        description: "HDR 문제 있던 예전 편집본(12/14 전)과 새 자막 폴더 시험본을 휴지통으로 (처리함 다시 만들 때 같이)"
+        type: boolean
+        default: false
       dry_run:
         description: "연습 모드 (편집 결과를 드라이브에 올리지 않음)"
         type: boolean
@@ -54,5 +58,6 @@ jobs:
           EDIT_NG: ${{ inputs.ng }}
           EDIT_NEW_CAPTIONS: ${{ inputs.new_captions && 'true' || '' }}
           EDIT_SPEED_UP: ${{ inputs.speed_up && 'true' || '' }}
+          EDIT_CLEAR_OLD: ${{ inputs.clear_old && 'true' || '' }}
           DRY_RUN: ${{ inputs.dry_run || 'false' }}
         run: python edit.py
